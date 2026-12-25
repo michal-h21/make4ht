@@ -509,14 +509,19 @@ local function fix_mtable_hlines(mtable)
       end
     else
       -- we need to detect rows that weren't separated by hlines. in that case, we need to insert none to rowlines
-      if i > 1 and i ~= #hlines then
+      if i > 1 then
         if hlines[i-1] ~= "hline" then table.insert(rowlines, "none") end
       end
     end
   end
-  mtable:set_attribute("rowlines", table.concat(rowlines, " "))
-  local style = mtable:get_attribute("style") or ""
-  mtable:set_attribute("style", style .. table.concat(styles, " "))
+  -- empty rowlines attribute is invalid, so set the attributes only when we have some values
+  if #rowlines > 0 then
+    mtable:set_attribute("rowlines", table.concat(rowlines, " "))
+  end
+  if #styles > 0 then
+    local style = mtable:get_attribute("style") or ""
+    mtable:set_attribute("style", style .. table.concat(styles, " "))
+  end
 end
 
 
