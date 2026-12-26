@@ -663,7 +663,9 @@ return function(dom)
     fix_nested_mstyle(el)
     fix_missing_mtext(el)
     fix_numbers(el)
-    fix_operators(el)
+    if settings.output_format == "odt" then
+      fix_operators(el)
+    end
     fix_mathvariant(el)
     if settings.output_format ~= "odt" then
       -- ODT needs older MathML version
