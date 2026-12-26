@@ -1,5 +1,10 @@
 # Changelog
 
+- 2026/12/26
+
+  - added `fix_mathclass_children` to `mathmlfixes` DOM filter.
+    https://github.com/michal-h21/make4ht/issues/197
+
 - 2026/12/25
 
   - fixed empty and incomplete `rowlines` attributes in the `mathmlfixes` DOM filter.

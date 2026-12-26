@@ -76,6 +76,15 @@ local function is_token_element(el)
   return token_elements[name], prefix
 end
 
+
+local function is_number(text)
+  return tonumber(text) ~= nil
+end
+
+local function is_alpha(text)
+  return text:match("%a") ~= nil
+end
+
 local function fix_token_elements(el)
   -- find token elements that are children of other token elements
   if is_token_element(el) then
@@ -105,6 +114,36 @@ local function fix_nested_mstyle(el)
       parent._children = el._children
     end
   end
+end
+
+local function fix_mathclass_children(el)
+  -- code like $a \mathrel{\widetilde{\in}} b$ will produce <mo> element for the \mathrel command
+  -- it will contain child elements, which is illegal, so we need to change it to mrow
+  -- the math class processing is also off, so we need to fix these children too
+  local el_name = get_element_name(el)
+  if (el_name == "mo" or el_name == "mi") and #el:get_children() > 1 then
+    -- fix <mo> and <mi> elements that contain more than one child. they should be <mrow>
+    el._name = "mrow"
+  elseif el_name == "mrow" and #el:get_children() == 1 then
+    -- fix <mrow> that contains only one child, and that child is text. in that case, we need to change <mrow> to <mn>, <mi> or <mo>
+    local grandchild = el:get_children()[1]
+    if grandchild:is_text() then
+      -- we will keep <mrow> and wrap the child text in a new element, depending on the content
+      local text = grandchild:get_text()
+      local child = el:create_element("")
+      child._children = el._children
+      -- print("mrow found", #el:get_children(), el:serialize())
+      if is_number(text) then
+        child._name = "mn"
+      elseif is_alpha(text) then
+        child._name = "mi"
+      else
+        child._name = "mo"
+      end
+      el._children = {child}
+    end
+  end
+
 end
 
 local function fix_mathvariant(el)
@@ -619,6 +658,7 @@ return function(dom)
     end
     fix_mtable_hlines(el)
     fix_radicals(el)
+    fix_mathclass_children(el)
     fix_token_elements(el)
     fix_nested_mstyle(el)
     fix_missing_mtext(el)
