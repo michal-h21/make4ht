@@ -510,7 +510,13 @@ local function fix_operators(x)
   -- process only <mo>
   local el_name, prefix = get_element_name(x)
   if el_name ~= "mo" then return nil end
-	local siblings = x:get_siblings()
+	-- ignore whitespace and removed nodes
+	local siblings = {}
+	for _, node in ipairs(x:get_siblings()) do
+		if node:is_element() or (node:is_text() and not node:get_text():match("^%s*$")) then
+			siblings[#siblings+1] = node
+		end
+	end
 	-- test if current element list contains only <mo>
 	if just_operators(siblings) == #siblings then
 		if #siblings == 1 then
@@ -689,6 +695,9 @@ local function fix_rel_mo(el)
     local parent = el:get_parent()
     -- don't add <mrow> to elements like <msup>, it would change number of their arguments
     if not row_elements[get_element_name(parent)] then return end
+    -- single <mo> will be changed to <mtext> by fix_operators, don't wrap it
+    local _, count = element_pos(el)
+    if count == 1 and not get_attribute(el, "stretchy") then return end
     if is_first_element(el) then
       local mrow = create_element(parent, "mrow", prefix)
       parent:add_child_node(mrow, 1)
@@ -792,3 +801,4 @@ return function(dom)
   end)
   return dom
 end
+
