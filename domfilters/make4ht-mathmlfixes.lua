@@ -116,34 +116,95 @@ local function fix_nested_mstyle(el)
   end
 end
 
+-- classify one Unicode character found directly inside <mrow>
+local function get_char_type(code)
+  local char = utf8.char(code)
+  if char:match("^%s$") or code == 0xA0 then
+    return "space"
+  elseif (code >= 0x30 and code <= 0x39)      -- ASCII digits
+    or (code >= 0x1D7CE and code <= 0x1D7FF) -- mathematical digits
+  then
+    return "mn"
+  elseif (code < 128 and char:match("^%a$"))
+    or (code >= 0xC0 and code <= 0x24F and code ~= 0xD7 and code ~= 0xF7) -- accented Latin, without × and ÷
+    or (code >= 0x370 and code <= 0x3FF)     -- Greek
+    or (code >= 0x400 and code <= 0x4FF)     -- Cyrillic
+    or (code >= 0x2100 and code <= 0x214F)   -- letterlike symbols (ℝ, ℓ, ...)
+    or (code >= 0x1D400 and code <= 0x1D7CB) -- mathematical alphabets
+  then
+    return "mi"
+  elseif code >= 0x300 and code <= 0x36F then
+    return "combining"
+  end
+  return "mo"
+end
+
+-- split text to a list of {name = "mi"|"mn"|"mo"|"space", text = "..."}
+-- letters, digits and spaces are grouped, every operator is a separate token
+local function tokenize_mrow_text(text)
+  local chars = {}
+  for _, code in utf8.codes(text) do chars[#chars + 1] = code end
+  local tokens = {}
+  local last -- token which can be extended by the next character
+  for i, code in ipairs(chars) do
+    local char = utf8.char(code)
+    local typ = get_char_type(code)
+    -- decimal point between two digits is part of the number
+    if char == "." and last and last.name == "mn" 
+      and chars[i+1] and get_char_type(chars[i+1]) == "mn" 
+    then
+      typ = "mn"
+    end
+    if last and (typ == "combining" or (typ == last.name and typ ~= "mo")) then
+      last.text = last.text .. char
+    else
+      last = {name = typ == "combining" and "mo" or typ, text = char}
+      tokens[#tokens + 1] = last
+    end
+  end
+  return tokens
+end
+
+-- wrap all direct text content of <mrow> in <mi>, <mn> or <mo> elements
+-- whitespace is preserved as text nodes
+local function process_mrow(el, prefix)
+  local newchildren = {}
+  for _, child in ipairs(el:get_children()) do 
+    local text = child:is_text() and child:get_text()
+    if text and not text:match("^%s*$") then
+      for _, token in ipairs(tokenize_mrow_text(text)) do
+        local new
+        if token.name == "space" then
+          new = el:create_text_node(token.text)
+        else
+          new = create_element(el, token.name, prefix)
+          new:add_child_node(new:create_text_node(token.text))
+        end
+        new._parent = el
+        table.insert(newchildren, new)
+      end
+    else
+      -- elements, comments and whitespace are kept as they are
+      table.insert(newchildren, child)
+    end
+  end
+  el._children = newchildren
+end
+
 local function fix_mathclass_children(el)
   -- code like $a \mathrel{\widetilde{\in}} b$ will produce <mo> element for the \mathrel command
   -- it will contain child elements, which is illegal, so we need to change it to mrow
   -- the math class processing is also off, so we need to fix these children too
-  local el_name = get_element_name(el)
+  local el_name, prefix = get_element_name(el)
   if (el_name == "mo" or el_name == "mi") and #el:get_children() > 1 then
     -- fix <mo> and <mi> elements that contain more than one child. they should be <mrow>
-    el._name = "mrow"
-  elseif el_name == "mrow" and #el:get_children() == 1 then
-    -- fix <mrow> that contains only one child, and that child is text. in that case, we need to change <mrow> to <mn>, <mi> or <mo>
-    local grandchild = el:get_children()[1]
-    if grandchild:is_text() then
-      -- we will keep <mrow> and wrap the child text in a new element, depending on the content
-      local text = grandchild:get_text()
-      local child = el:create_element("")
-      child._children = el._children
-      -- print("mrow found", #el:get_children(), el:serialize())
-      if is_number(text) then
-        child._name = "mn"
-      elseif is_alpha(text) then
-        child._name = "mi"
-      else
-        child._name = "mo"
-      end
-      el._children = {child}
-    end
+    update_element_name(el, "mrow", prefix)
+    el_name = "mrow"
   end
-
+  if el_name == "mrow" then
+    -- <mrow> cannot contain text directly, wrap it in token elements
+    process_mrow(el, prefix)
+  end
 end
 
 local function fix_mathvariant(el)
@@ -343,39 +404,90 @@ local function fix_mo_to_mfenced(el)
   end
 end
 
+-- elements whose children form a horizontal list. we can join nodes only there,
+-- in elements like <msup> or <mfrac> every child has its own meaning
+local row_elements = {
+  math=true, mrow=true, mstyle=true, mtd=true, msqrt=true, 
+  mpadded=true, mphantom=true, menclose=true, merror=true
+}
+local minus_signs = {["−"]=true, ["-"]=true}
+-- minus which follows these operators is binary
+local closing_operators = {
+  [")"]=true, ["]"]=true, ["}"]=true, ["⟩"]=true, ["⌋"]=true, ["⌉"]=true,
+  ["|"]=true, ["‖"]=true, ["!"]=true, ["′"]=true, ["%"]=true
+}
+local script_elements = {msub=true, msup=true, msubsup=true, munder=true, mover=true, munderover=true}
+local large_operators = {["∑"]=true, ["∏"]=true, ["∫"]=true, ["∮"]=true, ["⋃"]=true, ["⋂"]=true}
+
+local function trim(text)
+  return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function is_element_named(node, name)
+  return node ~= nil and node:is_element() and get_element_name(node) == name
+end
+
+-- is minus sign which follows the prev node unary?
+local function is_unary_context(prev)
+  if not prev then return true end
+  if not prev:is_element() then return false end
+  local name = get_element_name(prev)
+  if name == "mo" then
+    return get_attribute(prev, "form") ~= "postfix" and not closing_operators[trim(prev:get_text())]
+  elseif script_elements[name] then
+    -- sum or integral with limits
+    local base = prev:get_children()[1]
+    return base ~= nil and large_operators[trim(base:get_text())] == true
+  end
+  return false
+end
+
+local function set_text(el, text)
+  el._children = {}
+  el:add_child_node(el:create_text_node(text))
+end
+
 local function fix_numbers(el)
   -- convert <mn>1</mn><mo>.</mo><mn>3</mn> to <mn>1.3</mn>
-  if get_element_name(el) == "mn" then
-    -- sometimes minus sign can be outside <mn>
-    local x = el:get_sibling_node(-1)
-    if x and x:is_text()
-         and x:get_text() == "−" 
+  -- and <mo>−</mo><mn>1</mn> to <mn>−1</mn>
+  if not el:is_element() or not row_elements[get_element_name(el)] then return end
+  -- ignore whitespace, comments and spacing elements
+  local nodes = {}
+  for _, child in ipairs(el:get_children()) do
+    if (child:is_element() and get_element_name(child) ~= "mspace")
+      or (child:is_text() and not child:get_text():match("^%s*$"))
     then
-      el:add_child_node(x:copy_node(), 1)
-      x:remove_node()
+      table.insert(nodes, child)
     end
-    local n = el:get_sibling_node(1)
-    -- test if next  element is <mo class="MathClass-punc">.</mo>
-    if n and n:is_element() 
-         and get_element_name(n) == "mo" 
-         and get_attribute(n, "class") == "MathClass-punc" 
-         and n:get_text() == "." 
+  end
+  -- join decimal numbers first
+  local i = 1
+  while i <= #nodes do
+    local n, dot, decimal = nodes[i], nodes[i+1], nodes[i+2]
+    if is_element_named(n, "mn") and is_element_named(dot, "mo") 
+      and get_attribute(dot, "class") == "MathClass-punc" and trim(dot:get_text()) == "."
+      and is_element_named(decimal, "mn")
     then
-      -- get next element and test if it is <mn>
-      local x = el:get_sibling_node(2)
-      if x and x:is_element() 
-           and get_element_name(x) == "mn" 
-      then
-        -- join numbers and set it as text content of the current element
-        local newnumber = el:get_text() .. "." .. x:get_text()
-        log:debug("Joining numbers: " .. newnumber)
-        el._children = {}
-        local newchild = el:create_text_node(newnumber)
-        el:add_child_node(newchild)
-        -- remove elements that hold dot and decimal part
-        n:remove_node()
-        x:remove_node()
-      end
+      local newnumber = trim(n:get_text()) .. "." .. trim(decimal:get_text())
+      log:debug("Joining numbers: " .. newnumber)
+      set_text(n, newnumber)
+      dot:remove_node()
+      decimal:remove_node()
+      table.remove(nodes, i+2)
+      table.remove(nodes, i+1)
+    end
+    i = i + 1
+  end
+  -- join unary minus with the following number
+  for i, n in ipairs(nodes) do
+    local minus = nodes[i-1]
+    if is_element_named(n, "mn") and minus 
+      and (minus:is_text() or get_element_name(minus) == "mo")
+      and minus_signs[trim(minus:get_text())]
+      and is_unary_context(nodes[i-2])
+    then
+      set_text(n, "−" .. trim(n:get_text()))
+      minus:remove_node()
     end
   end
 end
@@ -678,4 +790,3 @@ return function(dom)
   end)
   return dom
 end
-
