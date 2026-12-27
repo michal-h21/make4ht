@@ -6,6 +6,10 @@
   - `mathmlfixes`: unary minus is now joined with the following number. Decimal number joining was rewritten to ignore whitespace and removed nodes.
   - `mathmlfixes`: `fix_rel_mo` no longer adds empty `<mrow>` to elements with a fixed number of arguments, such as `<msup>` or `<munderover>`.
   - `mathmlfixes`: fixed conversion of a single `<mo>` to `<mtext>` in the ODT output.
+  - `mathmlfixes`: `<mi>` and `<mo>` are changed to `<mrow>` when they contain other elements, like in `\mathord{x^2}`, not when they have more text nodes. Joined identifiers are kept in `<mi>`.
+  - `mathmlfixes`: the base of a script or accent in `\mathrel` or `\mathbin` is now the `<mo>` operator, unless it is an expression, like in `\mathrel{(a+b)^2}`. Letters stay italic.
+  - `mathmlfixes`: when `<mo>` or `<mi>` is changed to `<mrow>`, operator attributes, such as `stretchy`, are moved to the operator or removed.
+    https://github.com/michal-h21/make4ht/issues/197
   - added tests for the `mathmlfixes` DOM filter in `test/test-mathmlfixes.lua`.
 
 - 2026/12/26
