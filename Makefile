@@ -70,7 +70,7 @@ readme.tex: README.md
 changelog.tex: CHANGELOG.md
 	pandoc -f markdown+definition_lists -t LaTeX CHANGELOG.md > changelog.tex
 
-build: chardef doc $(lua_content) $(filters) $(domfilters)
+build: test chardef doc $(lua_content) $(filters) $(domfilters) 
 	@rm -rf build
 	@mkdir -p $(BUILD_MAKE4HT)
 	@mkdir -p $(BUILD_MAKE4HT)/filters
@@ -116,4 +116,5 @@ version:
 .PHONY: test
 test:
 	texlua test/test-mkparams.lua
+	texlua test/test-mathmlfixes.lua
 
