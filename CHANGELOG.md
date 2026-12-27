@@ -1,5 +1,13 @@
 # Changelog
 
+- 2026/12/27
+
+  - `mathmlfixes` DOM filter: text placed directly in `<mrow>` is now wrapped in `<mi>`, `<mn>` and `<mo>` elements, even when it mixes different types. Whitespace is preserved.
+  - `mathmlfixes`: unary minus is now joined with the following number. Decimal number joining was rewritten to ignore whitespace and removed nodes.
+  - `mathmlfixes`: `fix_rel_mo` no longer adds empty `<mrow>` to elements with a fixed number of arguments, such as `<msup>` or `<munderover>`.
+  - `mathmlfixes`: fixed conversion of a single `<mo>` to `<mtext>` in the ODT output.
+  - added tests for the `mathmlfixes` DOM filter in `test/test-mathmlfixes.lua`.
+
 - 2026/12/26
 
   - call `fix_operators` MathML fix only in the ODT output.
