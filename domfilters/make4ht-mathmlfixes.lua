@@ -687,6 +687,8 @@ local function fix_rel_mo(el)
      and not get_attribute(el, "accent") -- and accents too
   then
     local parent = el:get_parent()
+    -- don't add <mrow> to elements like <msup>, it would change number of their arguments
+    if not row_elements[get_element_name(parent)] then return end
     if is_first_element(el) then
       local mrow = create_element(parent, "mrow", prefix)
       parent:add_child_node(mrow, 1)
