@@ -1,5 +1,6 @@
 require "busted.runner" ()
 kpse.set_program_name "luatex"
+_G.logging = require "make4ht-logging"
 local mkparams = require "mkparams"
 
 describe("Test output format and extensions", function()
