@@ -191,13 +191,140 @@ local function process_mrow(el, prefix)
   el._children = newchildren
 end
 
+local function trim(text)
+  return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function is_blank(text)
+  return text:match("^%s*$") ~= nil
+end
+
+local function contains_only_text(el)
+  -- detect if element contains only text
+  local elements = 0
+  local text     = 0
+  local children = el:get_children() or {}
+  for _ , child in ipairs(children) do
+    if child:is_text() then text = text + 1
+    elseif child:is_element() then elements = elements + 1
+    end
+  end
+  return text > 0 and elements == 0
+end
+
+local script_elements = {msub=true, msup=true, msubsup=true, munder=true, mover=true, munderover=true}
+
+-- attributes that are allowed in <mo>, but not in <mrow>
+local operator_attributes = {}
+for _, name in ipairs {"accent", "fence", "form", "largeop", "lspace", "mathvariant", "maxsize", "minsize",
+  "movablelimits", "rspace", "separator", "stretchy", "symmetric"}
+do
+  operator_attributes[name] = true
+end
+
+-- <mi> and <mo> can contain only text (and <mglyph>). return true if el contains other elements,
+-- so it must be changed to <mrow>. there are two exceptions, which are fixed later:
+-- text with one font change (fix_nested_mstyle) and one token element in <mi> (fix_token_elements)
+local function needs_mrow(el)
+  local elements, text = {}, false
+  for _, child in ipairs(el:get_children()) do
+    if child:is_element() and get_element_name(child) ~= "mglyph" then
+      table.insert(elements, child)
+    elseif child:is_text() and not is_blank(child:get_text()) then
+      text = true
+    end
+  end
+  local first = elements[1]
+  if not first then return false end
+  if #elements > 1 or text then return true end
+  local name = get_element_name(first)
+  local is_font_change = name == "mstyle" and contains_only_text(first)
+  local is_nested_token = get_element_name(el) == "mi" and is_token_element(first)
+  return not (is_font_change or is_nested_token)
+end
+
+-- spaces and invisible function application don't count as content
+local function has_content(node)
+  if node:is_text() then return not is_blank(node:get_text()) end
+  return node:is_element() and get_element_name(node) ~= "mspace" and trim(node:get_text()) ~= "\u{2061}"
+end
+
+-- can be the text placed in one <mo>? it must be one symbol, one word, or just operators, like :=
+local function is_operator_text(text)
+  local typ
+  for _, token in ipairs(tokenize_mrow_text(trim(text))) do
+    if typ and (typ ~= "mo" or token.name ~= "mo") then return false end
+    typ = token.name
+  end
+  return true
+end
+
+-- find the operator in contents of \mathrel or \mathbin and change it to <mo> with the given attributes.
+-- it is the base of scripts and accents, and it must be <mo> even if it is a letter, to get correct spacing.
+-- if there are more elements in a row, like in (a+b)^2, there is no single operator, so we don't change anything
+local function base_to_operator(el, attributes)
+  local name, prefix = get_element_name(el)
+  local base, pos
+  for i, child in ipairs(el:get_children()) do
+    if has_content(child) then
+      if base then return end
+      base, pos = child, i
+      -- other children are scripts
+      if script_elements[name] then break end
+    end
+  end
+  if not base then return end
+  if base:is_element() and not is_token_element(base) then
+    local base_name = get_element_name(base)
+    if script_elements[base_name] or base_name == "mrow" or base_name == "mstyle" then
+      base_to_operator(base, attributes)
+    end
+    return
+  end
+  local text = trim(base:get_text())
+  if base:is_text() then
+    if not is_operator_text(text) then return end
+    base = create_element(el, "mo", prefix)
+    base:add_child_node(base:create_text_node(text))
+    base._parent = el
+    el._children[pos] = base
+  elseif not contains_only_text(base) then
+    return
+  end
+  local is_letter = get_element_name(base) ~= "mtext" and utf8.len(text) == 1
+    and get_char_type(utf8.codepoint(text)) == "mi"
+  update_element_name(base, "mo", prefix)
+  -- one letter is italic in <mi>, but not in <mo>
+  local mathvariant = base:get_attribute("mathvariant")
+  if mathvariant == "normal" then
+    base._attr.mathvariant = nil
+  elseif not mathvariant and is_letter and name ~= "mstyle" then
+    base:set_attribute("mathvariant", "italic")
+    -- fix_mathml_chars was already executed, so we need to replace the character here
+    local styles = mathml_chardata[utf8.codepoint(text)]
+    if settings.output_format ~= "odt" and styles and styles.italic then
+      base._children = {base:create_text_node(utf8.char(styles.italic))}
+    end
+  end
+  for key, value in pairs(attributes) do base:set_attribute(key, value) end
+end
+
 local function fix_mathclass_children(el)
   -- code like $a \mathrel{\widetilde{\in}} b$ will produce <mo> element for the \mathrel command
   -- it will contain child elements, which is illegal, so we need to change it to mrow
   -- the math class processing is also off, so we need to fix these children too
   local el_name, prefix = get_element_name(el)
-  if (el_name == "mo" or el_name == "mi") and #el:get_children() > 1 then
-    -- fix <mo> and <mi> elements that contain more than one child. they should be <mrow>
+  if (el_name == "mo" or el_name == "mi") and needs_mrow(el) then
+    -- move operator attributes from the new <mrow> to the actual operator. it needs class too
+    local mrow_attributes, mo_attributes = {}, {class = get_attribute(el, "class")}
+    for key, value in pairs(el._attr or {}) do
+      local is_operator_attribute = operator_attributes[key:match("[^:]*$")]
+      local target = is_operator_attribute and mo_attributes or mrow_attributes
+      target[key] = value
+    end
+    -- other commands than \mathrel, \mathbin etc. don't set class
+    if el_name == "mo" and mo_attributes.class then base_to_operator(el, mo_attributes) end
+    el._attr = mrow_attributes
     update_element_name(el, "mrow", prefix)
     el_name = "mrow"
   end
@@ -229,19 +356,6 @@ local function fix_mathvariant(el)
       end
     end
   end
-end
-
-local function contains_only_text(el)
-  -- detect if element contains only text
-  local elements = 0
-  local text     = 0
-  local children = el:get_children() or {}
-  for _ , child in ipairs(children) do
-    if child:is_text() then text = text + 1
-    elseif child:is_element() then elements = elements + 1
-    end
-  end
-  return text > 0 and elements == 0
 end
 
 -- check if <mstyle> element contains direct text. in that case, add
@@ -416,12 +530,7 @@ local closing_operators = {
   [")"]=true, ["]"]=true, ["}"]=true, ["⟩"]=true, ["⌋"]=true, ["⌉"]=true,
   ["|"]=true, ["‖"]=true, ["!"]=true, ["′"]=true, ["%"]=true
 }
-local script_elements = {msub=true, msup=true, msubsup=true, munder=true, mover=true, munderover=true}
 local large_operators = {["∑"]=true, ["∏"]=true, ["∫"]=true, ["∮"]=true, ["⋃"]=true, ["⋂"]=true}
-
-local function trim(text)
-  return (text:gsub("^%s+", ""):gsub("%s+$", ""))
-end
 
 local function is_element_named(node, name)
   return node ~= nil and node:is_element() and get_element_name(node) == name
